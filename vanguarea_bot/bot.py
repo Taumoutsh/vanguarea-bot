@@ -9,9 +9,9 @@ from dataclasses import asdict
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from telegram import BotCommand, LinkPreviewOptions, Update
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions, Update
 from telegram.constants import ParseMode
-from telegram.ext import Application, CommandHandler, ContextTypes, Defaults, filters
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, Defaults, filters
 
 from . import __version__
 from .checks import (cleanup, cve, docker_check, exploit_guard, integrity, kev, network, packages, registry, remedy,
@@ -33,6 +33,7 @@ COMMANDS = [
     ("cve", "Lancer un scan des CVE (paquets + images)"),
     ("fix", "Correctifs à appliquer pour les CVE (ex : /fix monprojet)"),
     ("report", "Rapport complet"),
+    ("keys", "Clés SSH acceptées (connexions non notifiées)"),
     ("mute", "Couper les alertes (ex : /mute 60)"),
     ("unmute", "Réactiver les alertes"),
     ("help", "Aide"),
@@ -49,11 +50,15 @@ class Monitor:
         self._updates_checked = 0.0
 
     # ------------------------------------------------------------------ envoi
-    async def broadcast(self, app: Application, text: str) -> None:
+    async def broadcast(self, app: Application, text: str, buttons=()) -> None:
+        markup = InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=data)] for label, data in buttons])
         for chat_id in self.cfg.chat_ids:
-            for part in chunk_message(text):
+            parts = chunk_message(text)
+            for i, part in enumerate(parts):
                 try:
-                    await app.bot.send_message(chat_id, part)
+                    # Les boutons accompagnent le dernier morceau du message.
+                    await app.bot.send_message(chat_id, part, reply_markup=markup if buttons and i == len(parts) - 1
+                                               else None)
                 except Exception:  # noqa: BLE001 - on ne veut jamais faire tomber une tâche
                     log.exception("Envoi impossible vers %s", chat_id)
 
@@ -63,9 +68,13 @@ class Monitor:
 
     async def dispatch(self, app: Application, group: str, alerts: list[Alert]) -> None:
         messages = self.alerts.process(group, alerts)
-        if messages:
-            header = f"🖥 <b>{esc(self.cfg.server_name)}</b>\n" if self.cfg.server_name else ""
-            await self.broadcast(app, header + "\n\n".join(messages))
+        header = f"🖥 <b>{esc(self.cfg.server_name)}</b>\n" if self.cfg.server_name else ""
+        plain = [m for m in messages if not m.buttons]
+        if plain:
+            await self.broadcast(app, header + "\n\n".join(plain))
+        for message in messages:
+            if message.buttons:  # une alerte avec boutons est envoyée seule, ses boutons sous elle
+                await self.broadcast(app, header + message, message.buttons)
 
     # ------------------------------------------------------------- vérifications
     async def run_check(self, app: Application, group: str, func) -> None:
@@ -374,6 +383,30 @@ class Monitor:
     async def cmd_report(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await self.reply(update, await self.build_report())
 
+    async def cmd_keys(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        text, buttons = ssh.keys_message(self.state)
+        markup = InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=data)] for label, data in buttons])
+        await update.effective_message.reply_text(text, reply_markup=markup if buttons else None)
+
+    async def on_button(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Boutons des notifications SSH : accepter une clé, ou la retirer depuis /keys."""
+        query = update.callback_query
+        if query.message is None or query.message.chat.id not in self.cfg.chat_ids:
+            await query.answer("Non autorisé")
+            return
+        data = query.data or ""
+        if data.startswith(ssh.ACCEPT_PREFIX):
+            label = ssh.accept_key(self.state, data.removeprefix(ssh.ACCEPT_PREFIX))
+            await query.answer(f"Clé acceptée : {label}")
+            await query.edit_message_reply_markup(None)
+            await query.message.reply_text(f"✅ <b>{esc(label)}</b> : plus de notification de connexion (/keys)")
+        elif data.startswith(ssh.REMOVE_PREFIX):
+            label = ssh.remove_key(self.state, data.removeprefix(ssh.REMOVE_PREFIX))
+            await query.answer(f"Clé retirée : {label}" if label else "Déjà retirée")
+            text, buttons = ssh.keys_message(self.state)
+            markup = InlineKeyboardMarkup([[InlineKeyboardButton(l, callback_data=d)] for l, d in buttons])
+            await query.edit_message_text(text, reply_markup=markup if buttons else None)
+
     async def cmd_mute(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         minutes = int(context.args[0]) if context.args and context.args[0].isdigit() else 60
         self.state.set_muted_until(time.time() + minutes * 60)
@@ -406,11 +439,12 @@ class Monitor:
             "docker": self.cmd_docker, "security": self.cmd_security, "network": self.cmd_network,
             "ports": self.cmd_ports, "updates": self.cmd_updates, "cve": self.cmd_cve, "fix": self.cmd_fix,
             "cleanup": self.cmd_cleanup,
-            "report": self.cmd_report, "mute": self.cmd_mute, "unmute": self.cmd_unmute,
+            "report": self.cmd_report, "mute": self.cmd_mute, "unmute": self.cmd_unmute, "keys": self.cmd_keys,
         }
         for name, callback in handlers.items():
             app.add_handler(CommandHandler(name, callback, filters=allowed, block=False))
         app.add_handler(CommandHandler(["start", "help"], self.cmd_unauthorized, filters=~allowed))
+        app.add_handler(CallbackQueryHandler(self.on_button, pattern=f"^({ssh.ACCEPT_PREFIX}|{ssh.REMOVE_PREFIX})"))
 
         jq = app.job_queue
         jq.run_repeating(self.job_system, interval=cfg.check_interval, first=15, name="system")

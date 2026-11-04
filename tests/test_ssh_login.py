@@ -67,3 +67,53 @@ def test_geoip_local_and_describe(tmp_path):
     text = geoip.describe("8.8.8.8", {"country": "US", "city": "Mountain View", "org": "Google LLC",
                                       "hostname": "dns.google"})
     assert text == "<code>8.8.8.8</code> — 🇺🇸 US, Mountain View · Google LLC · <code>dns.google</code>"
+
+
+def test_accepted_key_is_no_longer_notified(tmp_path, monkeypatch):
+    cfg = fake_host(tmp_path)
+    state = State(cfg.state_file)
+    geo(monkeypatch, {"203.0.113.10": {"country": "FR"}, "198.51.100.7": {"country": "RU"}})
+    login = ssh.Login("ubuntu", "203.0.113.10", "publickey", "ED25519", GITHUB_FP)
+    alert = ssh.login_alert(cfg, state, login, now=1000)
+    label, data = alert.buttons[0]
+    assert data == ssh.ACCEPT_PREFIX + GITHUB_FP.removeprefix("SHA256:")
+    assert len(data.encode()) <= 64  # limite Telegram des données de bouton
+    assert ssh.accept_key(state, data.removeprefix(ssh.ACCEPT_PREFIX)) == "sinan@macbook"
+    assert ssh.login_alert(cfg, state, login, now=2000) is None
+    # Même clé acceptée, mais depuis un pays jamais vu : toujours signalé, sans bouton.
+    stolen = ssh.login_alert(cfg, state, ssh.Login("ubuntu", "198.51.100.7", "publickey", "ED25519", GITHUB_FP),
+                             now=3000)
+    assert stolen.level == CRITICAL and stolen.buttons == []
+    text, buttons = ssh.keys_message(state)
+    assert "sinan@macbook" in text and buttons[0][1].startswith(ssh.REMOVE_PREFIX)
+    assert ssh.remove_key(state, buttons[0][1].removeprefix(ssh.REMOVE_PREFIX)) == "sinan@macbook"
+    assert ssh.login_alert(cfg, state, login, now=4000) is not None
+
+
+def test_password_login_has_no_accept_button(tmp_path, monkeypatch):
+    cfg = fake_host(tmp_path)
+    geo(monkeypatch, {})
+    alert = ssh.login_alert(cfg, State(cfg.state_file), ssh.Login("ubuntu", "203.0.113.10", "password"))
+    assert alert.buttons == []
+
+
+def test_dispatch_sends_button_alert_separately(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+
+    from vanguarea_bot import bot
+    from vanguarea_bot.state import Alert
+
+    sent = []
+
+    class FakeBot:
+        async def send_message(self, chat_id, text, reply_markup=None):
+            sent.append((text, reply_markup))
+
+    cfg = Config(token="x", chat_ids=frozenset({1}), state_file=tmp_path / "s.json")
+    monitor = bot.Monitor(cfg)
+    alerts = [Alert("a", WARNING, "Disque plein"), Alert("b", INFO, "Connexion SSH", "👤 ubuntu", stateful=False,
+                                                         buttons=[("✅ Ne plus notifier", "sshok:abc")])]
+    asyncio.run(monitor.dispatch(SimpleNamespace(bot=FakeBot()), "g", alerts))
+    assert len(sent) == 2 and sent[0][1] is None
+    assert sent[1][1].inline_keyboard[0][0].callback_data == "sshok:abc"

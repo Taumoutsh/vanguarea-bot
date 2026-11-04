@@ -9,7 +9,7 @@ Bot Telegram qui surveille un VPS (OS, conteneurs Docker, CVE, attaques) et vous
 | **OS** | CPU, RAM, swap, charge, disques et inodes, uptime, services systemd en échec, redémarrage requis, mises à jour (apt/dnf) dont sécurité, processus zombies, comptes UID 0 suspects | ✅ (seuils configurables) |
 | **Docker** | État de chaque conteneur, healthcheck, redémarrages, OOM kill, CPU/RAM | ✅ arrêt anormal, *unhealthy*, boucle de redémarrage, OOM |
 | **CVE** | Paquets de l'hôte et images Docker en cours d'exécution, via [Trivy](https://trivy.dev), toutes les 6 h ; failles activement exploitées repérées grâce au catalogue [CISA KEV](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | ✅ immédiate pour une faille exploitée (avec arrêt optionnel du conteneur) ; nouvelles CVE depuis la veille dans le rapport quotidien |
-| **SSH** | Échecs d'authentification par IP, brute force distribué, échecs `sudo` ; pour chaque connexion réussie, un message court : utilisateur et clé utilisée (commentaire de la clé dans `authorized_keys`, donc l'appareil) ; le pays de l'IP sert à détecter une connexion depuis un **pays jamais vu** (pays, ville et opérateur restent affichés dans les alertes de brute force) | ✅ (critique pour un pays jamais vu, avertissement pour une clé inconnue ou un mot de passe) |
+| **SSH** | Échecs d'authentification par IP, brute force distribué, échecs `sudo` ; pour chaque connexion réussie, un message court : utilisateur et clé utilisée (commentaire de la clé dans `authorized_keys`, donc l'appareil) ; le pays de l'IP sert à détecter une connexion depuis un **pays jamais vu** (pays, ville et opérateur restent affichés dans les alertes de brute force) | ✅ (critique pour un pays jamais vu, avertissement pour une clé inconnue ou un mot de passe) ; bouton « Ne plus notifier pour cette clé » sous chaque connexion par clé — une clé acceptée n'est plus notifiée, sauf depuis un pays jamais vu |
 | **DDoS / flood** | SYN flood (connexions `SYN_RECV` + SYN cookies du noyau), trop de connexions depuis une IP, débit / paquets entrants anormaux | ✅ |
 | **Web** | Logs d'accès nginx/Apache/Caddy/Traefik : flood HTTP par IP, scans de vulnérabilités (`/.env`, `wp-login.php`, `../`, Log4Shell, injections SQL…) | ✅ (si `ACCESS_LOGS` est renseigné) |
 | **Intégrité** | `/etc/passwd`, `shadow`, `sudoers`, `authorized_keys`, `sshd_config`, cron, `ld.so.preload`… | ✅ toute modification, création de compte, ajout de clé SSH |
@@ -32,6 +32,7 @@ Les alertes « durables » (disque plein, conteneur arrêté…) sont répétée
 | `/cve` | Lance un scan complet des CVE maintenant |
 | `/fix [projet]` | Correctifs exacts à appliquer pour les CVE du dernier scan |
 | `/report` | Rapport complet |
+| `/keys` | Clés SSH acceptées (leurs connexions ne sont plus notifiées) ; bouton pour en retirer une |
 | `/mute 60` / `/unmute` | Couper les alertes pendant une maintenance |
 
 ## Installation
