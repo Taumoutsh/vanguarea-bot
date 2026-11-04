@@ -188,9 +188,7 @@ def oneoff_alerts(containers: list[ContainerInfo], now: float | None = None) -> 
             lines.append(f"• <b>{len(failed)}</b> terminé(s) en erreur, non supprimé(s)")
         filters = (f"--filter label=com.docker.compose.oneoff=True "
                    f"--filter label=com.docker.compose.project={shlex.quote(project)}")
-        lines += ["", "<i>Créés par « docker compose run » (cron, script…) : lancez-les avec --rm, ou utilisez "
-                      "« docker compose exec » pour une tâche dans le service déjà démarré.</i>",
-                  "🔎 <b>Voir ce qu'ils exécutent</b>",
+        lines += ["", "🔎 <b>Voir ce qu'ils exécutent</b>",
                   *copy_steps([f"docker ps -a {filters} --format '{{{{.Names}}}} | {{{{.Status}}}} | "
                                f"{{{{.Command}}}}'"]),
                   "🗑 <b>Les supprimer</b>",

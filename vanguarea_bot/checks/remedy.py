@@ -172,23 +172,11 @@ def os_package_advice(pkg_type: str, fixes: dict, in_image: bool, running_kernel
     else:
         cmds = []
     if cmds:
-        lines += ["", "🔧 <b>Mettre à jour</b>", *_steps(cmds)]
-    if not_in_repos:
-        lines += ["", f"⏳ <b>Correctif pas encore dans vos dépôts</b> : {esc(', '.join(not_in_repos))}",
-                  "<i>Après un apt-get update, s'il manque toujours : la distribution ne l'a pas encore publié, "
-                  "ou il est réservé à Ubuntu Pro / ESM (voir « pro status »).</i>"]
+        lines += _steps(cmds)
     if split.old:
-        lines += ["", f"🗑 <b>Anciens noyaux inutilisés</b> (noyau en cours : <code>{esc(running_kernel)}</code>)",
-                  *_steps(["sudo apt-get purge -y " + " ".join(split.old)]),
-                  "<i>apt supprimera aussi le linux-image correspondant : c'est voulu. "
-                  "(apt autoremove ne le fait pas, il conserve le noyau précédent.)</i>"]
-    if split.pending:
-        lines += ["", "🔁 <b>Noyau plus récent déjà installé</b>, actif au prochain redémarrage : "
-                  f"{esc(', '.join(split.pending))}", *_steps(["sudo reboot"])]
-    elif kernel_update:
-        lines += ["", "🔁 <b>Nouveau noyau</b> : redémarrer ensuite le serveur", *_steps(["sudo reboot"])]
-        if split.running_affected:
-            lines.append("<i>Noyau HWE ? Mettez plutôt à jour linux-generic-hwe-XX.XX.</i>")
+        lines += ["", "🗑 <b>Anciens noyaux</b>", *_steps(["sudo apt-get purge -y " + " ".join(split.old)])]
+    if split.pending or kernel_update:
+        lines += ["", "🔁 <b>Redémarrage nécessaire</b> (nouveau noyau)", *_steps(["sudo reboot"])]
     return lines
 
 
@@ -289,8 +277,6 @@ def npm_advice(fixes: dict, workdir: Path | None, host_root: Path = Path("/")) -
             )
         )
         cmds.append("npm install")
-        lines.append("<i>Dépendances indirectes : ajout d'« overrides » dans package.json.</i>")
-    lines.append("🔧 <b>Mettre à jour</b>")
     return lines + _steps(cmds)
 
 
@@ -344,7 +330,7 @@ def pip_advice(fixes: dict, workdir: Path | None, host_root: Path = Path("/")) -
     targets = {p: t for p, (_, t, _) in fixes.items() if p not in unpublished}
     lines = ["", f"📦 <b>Python</b> — <code>{esc(shown)}</code>", *_bullets(fixes, eco="pypi")]
     if targets:
-        lines += ["🔧 <b>Mettre à jour</b>", *_steps(requirements_commands(content, targets, shown))]
+        lines += _steps(requirements_commands(content, targets, shown))
     return lines
 
 
@@ -380,11 +366,9 @@ def go_advice(vulns: list[Vuln], workdir: Path | None, host_root: Path = Path("/
         main = next((p for p in fixes if p.rstrip("/").rsplit("/", 1)[-1] == name), None)
         lines += ["", f"📦 <b>Binaire tiers</b> <code>/{esc(binary.lstrip('/'))}</code> — {len(bvulns)} CVE"]
         if main:
-            lines.append(f"→ Mettre à jour <b>{esc(name)}</b> en version ≥ <b>{esc(fixes[main][1])}</b> "
-                         f"(actuellement {esc(fixes[main][0])}), ex. le tag de l'image dans "
-                         f"<code>COPY --from=…</code> du Dockerfile.")
+            lines.append(f"⬆️ {esc(name)} {esc(fixes[main][0])} → <b>≥ {esc(fixes[main][1])}</b> (dans le Dockerfile)")
         else:
-            lines.append(f"→ Mettre à jour <b>{esc(name)}</b> vers sa dernière version (dépendances obsolètes).")
+            lines.append(f"⬆️ {esc(name)} → dernière version (dans le Dockerfile)")
 
     if own:
         fixes = _fixes(own)
@@ -397,7 +381,7 @@ def go_advice(vulns: list[Vuln], workdir: Path | None, host_root: Path = Path("/
                 cmds = ([f"cd {_shown(go_mod.parent, host_root)}"] if go_mod else [])
                 cmds += ["go get " + " ".join(f"{p}@v{t.lstrip('v')}" for p, (_, t, _) in sorted(published.items())),
                          "go mod tidy"]
-                lines += ["🔧 <b>Mettre à jour</b>", *_steps(cmds)]
+                lines += _steps(cmds)
         if stdlib:
             lines.append(f"📦 <b>Go stdlib</b> : compiler avec Go ≥ <b>{esc(stdlib[1])}</b> "
                          f"(ex. <code>FROM golang:{esc(stdlib[1])}</code> dans le Dockerfile)")
@@ -462,14 +446,11 @@ def _owned_files_advice(owned: dict[tuple[str, str], list[tuple[str, int]]]) -> 
     by_manager: dict[str, list[str]] = defaultdict(list)
     for manager, pkg in sorted(owned):
         by_manager[manager].append(pkg)
-    lines.append("🔧 <b>Mettre à jour</b>")
     for manager, pkgs in by_manager.items():
         if manager == "apt":
             lines += _steps(["sudo apt-get update", "sudo apt-get install --only-upgrade -y " + " ".join(pkgs)])
         else:
             lines += _steps(["sudo dnf upgrade -y " + " ".join(pkgs)])
-    lines.append("<i>Ce sont des bibliothèques compilées dans ces binaires : si les CVE restent après la mise à "
-                 "jour, l'éditeur n'a pas encore publié de version corrigée.</i>")
     return lines
 
 
@@ -487,29 +468,23 @@ def host_lang_advice(vulns: list[Vuln], host_root: Path = Path("/"),
         pkgs = sorted({v.pkg for v in gvulns})
         if kind == "tool":
             names = ", ".join(pkgs[:5]) + (f" +{len(pkgs) - 5}" if len(pkgs) > 5 else "")
-            lines += ["", f"🧩 <b>{esc(label)}</b> — <code>{esc(_short(root))}</code>",
-                      f"{len(gvulns)} CVE dans ses dépendances internes ({esc(names)}).",
-                      "<i>Gérées par l'outil lui-même : mettez à jour l'outil et ses extensions, "
-                      "puis supprimez les anciennes versions restées en cache avec /cleanup.</i>"]
+            lines += ["", f"🧩 <b>{esc(label)}</b> — {len(gvulns)} CVE ({esc(names)})",
+                      "→ mettre à jour l'outil, puis /cleanup"]
         elif kind == "npm" and fixes:
             lines += npm_advice(fixes, host_root / root.lstrip("/"), host_root)
         elif kind == "pip" and fixes:
             cmd = f"{shlex.quote(root + '/bin/pip')} install " + " ".join(
                 shlex.quote(f"{p}>={t}") for p, (_, t, _) in sorted(fixes.items()))
             lines += ["", f"📦 <b>{esc(label)}</b> — <code>{esc(_short(root))}</code>", *_bullets(fixes),
-                      "🔧 <b>Mettre à jour</b>", *_steps([cmd]),
-                      "<i>Pensez à reporter les versions dans le requirements.txt du projet.</i>"]
+                      *_steps([cmd])]
         elif kind == "pip-system":
-            lines += ["", f"📦 <b>{esc(label)}</b> — <code>{esc(root)}</code>", *_bullets(fixes),
-                      "<i>Installés par les paquets du système : corrigés par les mises à jour apt.</i>"]
+            lines += ["", f"📦 <b>{esc(label)}</b> — corrigé par apt", *_bullets(fixes)]
         else:
             owner = owner_of(root) if owner_of else None
             if owner:
                 owned.setdefault(owner, []).append((root, len(gvulns)))
                 continue
-            lines += ["", f"📦 <b>{esc(label)}</b> — <code>{esc(_short(root))}</code>", *_bullets(fixes),
-                      "<i>Installé hors gestionnaire de paquets : mettez à jour le logiciel qui l'a installé, "
-                      "ou supprimez-le s'il ne sert plus.</i>"]
+            lines += ["", f"📦 <code>{esc(_short(root))}</code> — hors gestionnaire de paquets", *_bullets(fixes)]
     if owned:
         lines += _owned_files_advice(owned)
     return lines
@@ -591,43 +566,23 @@ def third_party_advice(cfg: Config, result: TargetResult, ctx: ImageContext, svc
     """Image tierce (postgres, nginx...) : le correctif passe par une version plus récente de l'image."""
     update = update or {}
     plan = third_party_plan(cfg, result.target, ctx, svc, update)
-    n = len(result.vulns)
-    lines = ["", f"Image tierce — <b>{n} CVE</b>."]
-    recreate = [] if ctx.project else [f"puis recréer le conteneur <code>{esc(ctx.container)}</code>."]
-    verify = "<i>Relancez /cve après la mise à jour pour vérifier que les CVE ont disparu.</i>"
-
+    recreate = [] if ctx.project else [f"puis recréer le conteneur <code>{esc(ctx.container)}</code>"]
     if plan.status == "newer":
-        newer_minor, newer_major = update.get("newer_minor"), update.get("newer_major")
-        lines += ["", "🆕 <b>Version plus récente publiée</b>"]
-        if newer_minor:
-            lines.append(f"• <b>{esc(newer_minor)}</b> (actuelle : {esc(plan.tag)}) — même version majeure")
-        if newer_major:
-            lines.append(f"• <b>{esc(newer_major)}</b> — nouvelle version majeure : lisez les notes de version "
-                         "(migration possible, ex. bases de données)")
-        lines += ["", f"🔧 <b>Passer à {esc(plan.chosen)}</b>"]
+        line = f"⬆️ {esc(plan.tag)} → <b>{esc(plan.chosen)}</b>"
+        if update.get("newer_minor") and update.get("newer_major"):
+            line += f" · majeure : {esc(update['newer_major'])}"
+        elif not update.get("newer_minor"):
+            line += " (version majeure)"
+        lines = [line]
         if plan.manual:
             old, new = plan.manual.split(" → ")
-            lines.append(f"Remplacez <code>{esc(old)}</code> par <code>{esc(new)}</code> "
-                         "dans le docker-compose.yml, puis :")
-        lines += [*_steps(plan.cmds), *recreate]
-        if update.get("tag_updated"):
-            lines.append(f"<i>Le tag actuel ({esc(plan.tag)}) a aussi reçu une nouvelle image : un simple pull "
-                         "corrige peut-être déjà ces CVE.</i>")
-        lines.append(verify)
-    elif plan.status == "tag_updated":
-        lines += ["", f"🆕 <b>Nouvelle image publiée pour le tag {esc(plan.tag)}</b>", "🔧 <b>Mettre à jour</b>",
-                  *_steps(plan.cmds), *recreate, verify]
-    elif plan.status == "none":
-        lines += ["", f"⏳ <b>Aucune version plus récente publiée</b> pour {esc(plan.tag)} : l'éditeur n'a pas "
-                      "encore sorti de correctif. Rien à faire pour l'instant, le bot vous le signalera."]
-    else:
-        # Registre injoignable ou privé : conseil générique.
-        lines += ["", "🔧 <b>Mettre à jour</b>", *_steps(plan.cmds), *recreate]
-        if update.get("error"):
-            lines.append(f"<i>Registre non consultable ({esc(update['error'])}).</i>")
-        lines.append("<i>Si les CVE persistent après la mise à jour, aucune image corrigée n'est encore publiée, "
-                     "ou le tag est figé : montez-le dans le docker-compose.yml.</i>")
-    return lines
+            lines.append(f"Remplacez <code>{esc(old)}</code> par <code>{esc(new)}</code> dans le docker-compose.yml")
+        return lines + [*_steps(plan.cmds), *recreate]
+    if plan.status == "tag_updated":
+        return [f"⬆️ Nouvelle image pour {esc(plan.tag)}", *_steps(plan.cmds), *recreate]
+    if plan.status == "none":
+        return ["⏳ Aucune version corrigée publiée"]
+    return [*_steps(plan.cmds), *recreate]  # registre non consultable : on tente une mise à jour
 
 
 def advise_image(cfg: Config, result: TargetResult, contexts: list[ImageContext],
@@ -635,7 +590,7 @@ def advise_image(cfg: Config, result: TargetResult, contexts: list[ImageContext]
     ctx = contexts[0] if contexts else None
     services = sorted({c.service for c in contexts if c.service})
     label = f"{ctx.project} / {', '.join(services)}" if ctx and ctx.project else result.target
-    lines = [f"🐳 <b>{esc(label)}</b>", f"<i>{esc(result.target)}</i>"]
+    lines = [f"🐳 <b>{esc(label)}</b> · {len(result.vulns)} CVE", f"<i>{esc(result.target)}</i>"]
 
     os_vulns = [v for v in result.vulns if v.cls == "os-pkgs"]
     lang_vulns = [v for v in result.vulns if v.cls != "os-pkgs"]
@@ -649,13 +604,11 @@ def advise_image(cfg: Config, result: TargetResult, contexts: list[ImageContext]
         by_type: dict[str, list[Vuln]] = defaultdict(list)
         for v in os_vulns:
             by_type[v.pkg_type].append(v)
-        lines += ["", "📦 <b>Paquets système de l'image</b>"]
+        lines += ["", "📦 <b>Paquets système</b> (corrigés en reconstruisant l'image)"]
         for pkg_type, vulns in by_type.items():
             fixes = _fixes(vulns)
             if fixes:
                 lines += os_package_advice(pkg_type, fixes, in_image=True)
-        lines.append("<i>Corrigés en reconstruisant l'image (ci-dessous). Si ça ne suffit pas, montez la "
-                     "version du FROM du Dockerfile.</i>")
     if lang_vulns:
         lines += lang_advice(lang_vulns, workdir, cfg.host_root)
 
@@ -701,8 +654,4 @@ def _advise(cfg: Config, results: list[TargetResult], contexts: dict[str, list[I
         blocks.append(advise_image(cfg, r, ctxs, (updates or {}).get(r.target)))
     if not blocks:
         return ["✅ Aucun correctif à appliquer" + (f" pour <b>{esc(project)}</b>." if project else ".")]
-    header = ("🛠 <b>Correctifs à appliquer</b>\n\n"
-              "👆 Appuyez sur une commande pour la copier.\n"
-              "▸ La ligne affichée lance tout d'un coup ; « Commande par commande » (à déplier) les détaille.\n"
-              "<i>Vérifiez puis testez chaque changement avant de le déployer.</i>")
-    return [header, *blocks]
+    return blocks

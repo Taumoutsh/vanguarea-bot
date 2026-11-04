@@ -223,9 +223,5 @@ def format_results(results: list[TargetResult], title: str, max_per_target: int 
         if len(ordered) > max_per_target:
             lines.append(f"   … et {len(ordered) - max_per_target} autre(s) paquet(s)")
     if any(v.exploited for r in results for v in r.vulns):
-        lines.append("")
-        lines.append("🔥 = activement exploitée par des attaquants (catalogue CISA KEV) : à corriger en priorité")
-    if any(r.vulns for r in results):
-        lines.append("")
-        lines.append("💡 /fix pour le correctif détaillé de chaque projet")
+        lines += ["", "🔥 = exploitée activement"]
     return "\n".join(lines)

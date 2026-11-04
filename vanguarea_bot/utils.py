@@ -70,7 +70,7 @@ def copy_steps(cmds: list[str]) -> list[str]:
     """
     if len(cmds) == 1:
         return [copy_cmd(cmds[0])]
-    detail = "\n".join(["<i>Commande par commande :</i>", *(copy_cmd(c) for c in cmds)])
+    detail = "\n".join(["<i>Une par une :</i>", *(copy_cmd(c) for c in cmds)])
     return [copy_cmd(" && ".join(cmds)), f"<blockquote expandable>{detail}</blockquote>"]
 
 

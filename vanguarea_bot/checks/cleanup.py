@@ -327,11 +327,10 @@ def format_cleanup(items: list[Item]) -> str:
             lines += [f"• {d}" for d in item.details[:8]]
             if len(item.details) > 8:
                 lines.append(f"• … et {len(item.details) - 8} autre(s)")
-            if item.note:
+            if item.note and not item.safe:  # seuls les avertissements sont utiles
                 lines.append(f"<i>{esc(item.note)}</i>")
             lines += copy_steps(item.cmds)
     safe_cmds = [c for i in items if i.safe for c in i.cmds]
     if len(safe_cmds) > 1:
         lines += ["", "🧹 <b>Tout le nettoyage sans risque en une fois</b>", *copy_steps([" && ".join(safe_cmds)])]
-    lines += ["", "💡 Contrôlez l'espace libéré avec <code>df -h /</code>"]
     return "\n".join(lines)
