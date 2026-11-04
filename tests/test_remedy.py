@@ -62,7 +62,7 @@ def test_newer_installed_kernel_needs_reboot_not_purge():
                                             cls="os-pkgs", pkg_type="ubuntu")])
     text = remedy.advise_host(result, running_kernel="6.14.0-15-generic")
     assert "purge" not in text
-    assert "prochain redémarrage" in text and "sudo reboot" in text
+    assert "Redémarrage nécessaire" in text and "sudo reboot" in text
 
 
 def test_third_party_go_binary_in_built_image(tmp_path: Path):
@@ -74,9 +74,9 @@ def test_third_party_go_binary_in_built_image(tmp_path: Path):
              for c, p, i, f in [("C1", "github.com/aquasecurity/trivy", "v0.58.1", "0.71.1"),
                                 ("C2", "golang.org/x/crypto", "v0.31.0", "0.55.0"),
                                 ("C3", "stdlib", "v1.23.4", "1.26.10")]]
-    text = remedy.advise(cfg, [cve.TargetResult("bot:latest", vulns)], {"bot:latest": [ctx]})[1]
+    text = remedy.advise(cfg, [cve.TargetResult("bot:latest", vulns)], {"bot:latest": [ctx]})[0]
     assert "Binaire tiers" in text and "/usr/local/bin/trivy" in text
-    assert "≥ <b>0.71.1</b>" in text
+    assert "trivy v0.58.1 → <b>≥ 0.71.1</b>" in text
     assert "go get" not in text
 
 
@@ -86,7 +86,7 @@ def test_built_image_npm_direct_and_indirect(tmp_path: Path):
     ctx = ImageContext("monapi-api", "monapi-api-1", "monapi", "api", str(tmp_path), built=True)
     result = cve.TargetResult("monapi-api", [vuln("express", "4.17.0", "4.20.0"), vuln("qs", "6.5.0", "6.5.3")])
     blocks = remedy.advise(cfg, [result], {"monapi-api": [ctx]}, project="monapi")
-    text = blocks[1]
+    text = blocks[0]
     assert "npm install express@^4.20.0" in text
     assert '"qs": "^6.5.3"' in text
     assert "docker compose build --pull api" in text
@@ -97,7 +97,7 @@ def test_third_party_image_pull(tmp_path: Path):
     cfg = Config(token="x", chat_ids=frozenset({1}))
     ctx = ImageContext("postgres:16", "db-1", "monapi", "db", "/opt/monapi", built=False)
     result = cve.TargetResult("postgres:16", [vuln("libpq", "16.1", "16.2", cls="os-pkgs", pkg_type="debian")])
-    text = remedy.advise(cfg, [result], {"postgres:16": [ctx]})[1]
+    text = remedy.advise(cfg, [result], {"postgres:16": [ctx]})[0]
     assert "docker compose pull db" in text
     assert remedy.advise(cfg, [result], {"postgres:16": [ctx]}, project="autre")[0].startswith("✅")
 
@@ -113,7 +113,7 @@ def test_own_go_project_single_go_get_and_roundtrip(tmp_path: Path):
     cve.record([cve.TargetResult("svc", vulns)], state)
     loaded = cve.last_results(State(tmp_path / "s.json"))
     ctx = ImageContext("svc", "svc-1", "monapp", "api", str(tmp_path), built=True)
-    text = remedy.advise(Config(token="x", chat_ids=frozenset({1})), loaded, {"svc": [ctx]})[1]
+    text = remedy.advise(Config(token="x", chat_ids=frozenset({1})), loaded, {"svc": [ctx]})[0]
     assert "<code>go get golang.org/x/crypto@v0.31.0 golang.org/x/net@v0.23.0</code>" in text
     assert "golang:1.21.8" in text
 
@@ -173,7 +173,7 @@ def _npm_ctx(tmp_path=None, tag="latest"):
 def _npm_text(ctx, update):
     cfg = Config(token="x", chat_ids=frozenset({1}))
     result = cve.TargetResult(ctx.ref, [vuln("libexpat", "2.8.5-r0", "2.9.0-r0", cls="os-pkgs", pkg_type="alpine")])
-    text = remedy.advise(cfg, [result], {ctx.ref: [ctx]}, updates={ctx.ref: update} if update else None)[1]
+    text = remedy.advise(cfg, [result], {ctx.ref: [ctx]}, updates={ctx.ref: update} if update else None)[0]
     _assert_balanced_html(text)
     assert "CVE-2026" not in text  # évite les faux liens « numéro de téléphone » de Telegram
     return text
@@ -184,7 +184,7 @@ def test_third_party_newer_version_with_compose_edit(tmp_path):
 
     ctx = _npm_ctx(tmp_path, tag="2.11.3")
     text = _npm_text(ctx, {"tag": "2.11.3", "newer_minor": "2.16.0", "newer_major": "3.0.1"})
-    assert "<b>2.16.0</b> (actuelle : 2.11.3)" in text and "<b>3.0.1</b> — nouvelle version majeure" in text
+    assert "⬆️ 2.11.3 → <b>2.16.0</b> · majeure : 3.0.1" in text
     sed = next(l for l in text.splitlines() if "sed -i" in l and "&amp;&amp;" not in l)
     cmd = sed.split("<code>")[1].split("</code>")[0].replace("&amp;", "&").replace("&#x27;", "'")
     subprocess.run(cmd, shell=True, check=True)
@@ -194,16 +194,16 @@ def test_third_party_newer_version_with_compose_edit(tmp_path):
 
 def test_third_party_tag_updated_or_nothing_published():
     text = _npm_text(_npm_ctx(), {"tag": "latest", "tag_updated": True})
-    assert "Nouvelle image publiée pour le tag latest" in text
+    assert "⬆️ Nouvelle image pour latest" in text
     assert text.count("<blockquote expandable>") == 1
     assert "<code>cd /home/ubuntu/proxy_manager &amp;&amp; docker compose pull npm" in text
     text = _npm_text(_npm_ctx(), {"tag": "latest", "tag_updated": False})
-    assert "Aucune version plus récente publiée" in text and "docker compose pull" not in text
+    assert "⏳ Aucune version corrigée publiée" in text and "docker compose pull" not in text
 
 
 def test_third_party_without_registry_info_gives_generic_advice():
     text = _npm_text(_npm_ctx(), None)
-    assert "docker compose pull npm" in text and "aucune image corrigée" in text
+    assert "docker compose pull npm" in text
     assert remedy._tag("postgres:16") == "16" and remedy._tag("sha256:abc") is None
 
 
@@ -229,7 +229,7 @@ def test_host_dependencies_grouped_by_origin(tmp_path):
     _assert_balanced_html(text)
     # Une seule entrée pour l'extension VS Code, pas une ligne par CVE
     assert text.count("fast-uri") == 1
-    assert "VS Code Server" in text and "<code>~/.vscode-server</code>" in text and "/cleanup" in text
+    assert "VS Code Server" in text and "/cleanup" in text
     assert "<code>/opt/app/venv/bin/pip install &#x27;requests&gt;=2.32.0&#x27;</code>" in text or \
         "/opt/app/venv/bin/pip install 'requests&gt;=2.32.0'" in text
 
@@ -269,7 +269,7 @@ def test_apt_fix_not_in_repos_is_excluded_from_command():
     text = "\n".join(remedy.advise(cfg, [result], {}, packages=infos))
     _assert_balanced_html(text)
     assert "<code>sudo apt-get install --only-upgrade -y openssl</code>" in text
-    assert "Correctif pas encore dans vos dépôts</b> : libxml2" in text and "pro status" in text
+    assert "<code>libxml2</code> 2.9.1 → <b>2.9.9</b> ⏳ <i>pas encore dans vos dépôts</i>" in text
     assert remedy._PKG_INFO.get() == {}  # le contexte est bien remis à zéro
 
 

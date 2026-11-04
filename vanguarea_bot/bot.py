@@ -238,26 +238,23 @@ class Monitor:
             lines += ["", "🐳 <b>Images tierces vulnérables</b>"]
             for u in updates:
                 status = u.get("status")
-                head = f"• <b>{esc(u['label'])}</b> ({esc(u['tag'])}) — {u['cves']} CVE"
+                head = f"• <b>{esc(u['label'])}</b> · {u['cves']} CVE"
                 if status == "newer":
                     target = u.get("newer_minor") or u.get("newer_major")
-                    major = "" if u.get("newer_minor") else " (version majeure : lisez les notes de version)"
-                    lines.append(f"{head}\n  ⬆️ Version <b>{esc(target)}</b> disponible{major}")
+                    major = "" if u.get("newer_minor") else " (majeure)"
+                    lines.append(f"{head} · ⬆️ {esc(u['tag'])} → <b>{esc(target)}</b>{major}")
                 elif status == "tag_updated":
-                    lines.append(f"{head}\n  ⬆️ Nouvelle image publiée pour ce tag")
+                    lines.append(f"{head} · ⬆️ nouvelle image")
                 elif status == "none":
-                    lines.append(f"{head}\n  ⏳ Aucune version plus récente publiée : rien à faire pour l'instant")
+                    lines.append(f"{head} · ⏳ pas de version corrigée")
                     continue
                 else:
-                    reason = f" ({esc(u['error'])})" if u.get("error") else ""
-                    lines.append(f"{head}\n  ❔ Version plus récente non vérifiable{reason} : essayez une mise à jour")
+                    lines.append(f"{head} · ❔ registre non consultable")
                 if u.get("manual"):
                     old, new = u["manual"].split(" → ")
-                    lines.append(f"  Remplacez <code>{esc(old)}</code> par <code>{esc(new)}</code> dans le "
-                                 "docker-compose.yml, puis :")
+                    lines.append(f"  {esc(old)} → {esc(new)} dans le docker-compose.yml")
                 if u.get("command"):
                     lines.append("  " + copy_cmd(u["command"]))
-            lines.append("<i>Détails : /fix</i>")
         pkgs = self.package_updates().values()
         apt_ready = sum(1 for p in pkgs if p["ecosystem"] == "apt" and p.get("available"))
         apt_waiting = [p["name"] for p in pkgs if p["ecosystem"] == "apt" and p.get("available") is False]
@@ -265,17 +262,15 @@ class Monitor:
         if apt_ready or apt_waiting or lang_waiting:
             lines += ["", "📦 <b>Correctifs des paquets</b>"]
             if apt_ready:
-                lines.append(f"• Serveur : <b>{apt_ready}</b> paquet(s) corrigeable(s) maintenant avec apt (/fix serveur)")
+                lines.append(f"• Serveur : <b>{apt_ready}</b> à mettre à jour (/fix serveur)")
             if apt_waiting:
-                lines.append(f"• Serveur : ⏳ {len(apt_waiting)} correctif(s) pas encore dans vos dépôts "
+                lines.append(f"• Serveur : ⏳ {len(apt_waiting)} pas encore dans les dépôts "
                              f"({esc(', '.join(sorted(apt_waiting)[:5]))}{' …' if len(apt_waiting) > 5 else ''})")
             if lang_waiting:
-                lines.append(f"• Dépendances : ⏳ {len(lang_waiting)} version(s) corrigée(s) pas encore publiée(s) "
+                lines.append(f"• Dépendances : ⏳ {len(lang_waiting)} pas encore publiée(s) "
                              f"({esc(', '.join(sorted(lang_waiting)[:5]))}{' …' if len(lang_waiting) > 5 else ''})")
         new, fixed, first = cve.report_diff(self.state, update_baseline)
         if first:
-            lines.append("<i>Première référence établie : les nouvelles CVE seront signalées "
-                         "à partir du prochain rapport.</i>")
             return "\n".join(lines)
         if fixed:
             lines.append(f"✅ <b>{fixed}</b> CVE corrigée(s) ou disparue(s) depuis le dernier rapport")
