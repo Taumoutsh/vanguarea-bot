@@ -140,6 +140,54 @@ def authorized_keys(cfg: Config, user: str) -> dict[str, tuple[str, str]]:
     return keys
 
 
+# Clés acceptées : leurs connexions ne sont plus notifiées (sauf depuis un pays jamais vu).
+ACCEPT_PREFIX = "sshok:"
+REMOVE_PREFIX = "sshrm:"
+
+
+def _short_fp(fp: str) -> str:
+    """Empreinte sans le préfixe « SHA256: », pour tenir dans les 64 octets d'un bouton Telegram."""
+    return fp.removeprefix("SHA256:")
+
+
+def accepted_keys(state: State) -> dict[str, dict]:
+    with state.lock:
+        return dict(state.data.get("ssh_accepted_keys", {}))
+
+
+def accept_key(state: State, short_fp: str, now: float | None = None) -> str:
+    """Ajoute une clé aux clés acceptées ; retourne son nom."""
+    fp = "SHA256:" + short_fp
+    with state.lock:
+        info = state.section("ssh_pending_keys").pop(fp, {})
+        label = info.get("label") or fp
+        state.section("ssh_accepted_keys")[fp] = {"label": label, "user": info.get("user"),
+                                                  "ts": time.time() if now is None else now}
+        state.save()
+    return label
+
+
+def remove_key(state: State, short_fp: str) -> str | None:
+    with state.lock:
+        info = state.section("ssh_accepted_keys").pop("SHA256:" + short_fp, None)
+        state.save()
+    return info["label"] if info else None
+
+
+def keys_message(state: State) -> tuple[str, list[tuple[str, str]]]:
+    """Texte et boutons de la commande /keys."""
+    keys = accepted_keys(state)
+    if not keys:
+        return "🔑 Aucune clé acceptée : chaque connexion SSH est notifiée.", []
+    lines = ["🔑 <b>Clés acceptées</b> (connexions non notifiées)"]
+    buttons = []
+    for fp, info in sorted(keys.items(), key=lambda kv: kv[1]["label"]):
+        user = f" · {esc(info['user'])}" if info.get("user") else ""
+        lines.append(f"• <b>{esc(info['label'])}</b>{user}")
+        buttons.append((f"🗑 Retirer {info['label']}"[:60], REMOVE_PREFIX + _short_fp(fp)))
+    return "\n".join(lines), buttons
+
+
 def login_alert(cfg: Config, state: State, login: Login, now: float | None = None) -> Alert | None:
     """Alerte enrichie : clé utilisée, pays / opérateur, IP ou pays jamais vus."""
     now = time.time() if now is None else now
@@ -160,14 +208,28 @@ def login_alert(cfg: Config, state: State, login: Login, now: float | None = Non
 
     # Message volontairement court : l'utilisateur et la clé. Une situation anormale se lit dans le titre
     # et le niveau de l'alerte (clé inconnue, mot de passe, root, pays jamais vu).
-    level, title = INFO, "Connexion SSH"
+    new_country = not first_ever and country and country not in known_countries
+    accepted = bool(login.fingerprint) and login.fingerprint in accepted_keys(state)
+    if accepted and not new_country:
+        return None
+
+    level, title, buttons = INFO, "Connexion SSH", []
     if login.fingerprint:
         key = authorized_keys(cfg, login.user).get(login.fingerprint)
         if key:
-            who = f"🔑 <b>{esc(key[1] or 'clé sans commentaire')}</b>"
+            label = key[1] or "clé sans commentaire"
+            who = f"🔑 <b>{esc(label)}</b>"
         else:
             level, title = WARNING, "Connexion SSH avec une clé inconnue"
+            label = f"clé inconnue {_short_fp(login.fingerprint)[:12]}…"
             who = f"🔑 <code>{esc(login.fingerprint)}</code>"
+        if not accepted:
+            with state.lock:  # nom de la clé, retrouvé si l'utilisateur appuie sur le bouton
+                pending = state.section("ssh_pending_keys")
+                pending[login.fingerprint] = {"label": label, "user": login.user}
+                for old in list(pending)[:-100]:  # on ne garde que les 100 dernières clés en attente
+                    del pending[old]
+            buttons = [("✅ Ne plus notifier pour cette clé", ACCEPT_PREFIX + _short_fp(login.fingerprint))]
     elif login.method == "password" or "keyboard-interactive" in login.method:
         level, title = WARNING, "Connexion SSH par mot de passe"
         who = "🔓 mot de passe"
@@ -175,11 +237,12 @@ def login_alert(cfg: Config, state: State, login: Login, now: float | None = Non
         who = esc(login.method)
     if login.user in ROOT_ACCEPT_WARNING:
         level = WARNING
-    if not first_ever and country and country not in known_countries:
+    if new_country:
         level, title = CRITICAL, f"Connexion SSH depuis un pays jamais vu {geoip.flag(country)}".strip()
 
     body = [f"👤 <b>{esc(login.user)}</b> · {who}"]
-    return Alert(f"ssh:login:{login.user}:{login.ip}", level, title, "\n".join(body), stateful=False)
+    return Alert(f"ssh:login:{login.user}:{login.ip}", level, title, "\n".join(body), stateful=False,
+                 buttons=buttons)
 
 
 def check(cfg: Config, state: State) -> list[Alert]:

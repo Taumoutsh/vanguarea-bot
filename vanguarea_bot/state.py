@@ -35,12 +35,24 @@ class Alert:
     body: str = ""
     stateful: bool = True
     extra: dict = field(default_factory=dict)
+    buttons: list[tuple[str, str]] = field(default_factory=list)  # boutons Telegram (libellé, données)
 
     def render(self) -> str:
         text = f"{ICONS.get(self.level, '•')} <b>{self.title}</b>"
         if self.body:
             text += f"\n{self.body}"
         return text
+
+
+class Message(str):
+    """Texte d'une notification, avec ses éventuels boutons Telegram."""
+
+    buttons: tuple[tuple[str, str], ...] = ()
+
+    def __new__(cls, text: str, buttons=()):
+        obj = super().__new__(cls, text)
+        obj.buttons = tuple(buttons)
+        return obj
 
 
 class State:
@@ -104,9 +116,9 @@ class AlertManager:
         self.state = state
         self.cooldown = cooldown
 
-    def process(self, group: str, alerts: list[Alert], now: float | None = None) -> list[str]:
+    def process(self, group: str, alerts: list[Alert], now: float | None = None) -> list[Message]:
         now = time.time() if now is None else now
-        messages: list[str] = []
+        messages: list[Message] = []
         with self.state.lock:
             active = self.state.data.setdefault("active_alerts", {}).setdefault(group, {})
             events = self.state.data.setdefault("events", {})
@@ -116,13 +128,13 @@ class AlertManager:
                 store = active if alert.stateful else events
                 last = store.get(alert.key, {}).get("ts")
                 if last is None or now - last >= self.cooldown:
-                    messages.append(alert.render())
+                    messages.append(Message(alert.render(), alert.buttons))
                     store[alert.key] = {"ts": now, "title": alert.title}
                     self.state.incr("alerts", alert.level)
 
             for key in list(active):
                 if key not in current:
-                    messages.append(f"✅ <b>Résolu</b> : {active[key]['title']}")
+                    messages.append(Message(f"✅ <b>Résolu</b> : {active[key]['title']}"))
                     del active[key]
 
             for key in [k for k, v in events.items() if now - v["ts"] > 7 * 86400]:
