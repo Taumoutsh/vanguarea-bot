@@ -91,6 +91,11 @@ class Config:
     cve_scan_host: bool = True
     cve_scan_images: bool = True
     cve_timeout: int = 3600
+    # Dépôts de la base de vulnérabilités Trivy, essayés dans l'ordre (certains hébergeurs sont bloqués
+    # par mirror.gcr.io, d'autres par ghcr.io).
+    trivy_db_repositories: tuple[str, ...] = ("ghcr.io/aquasecurity/trivy-db:2", "mirror.gcr.io/aquasec/trivy-db:2")
+    trivy_java_db_repositories: tuple[str, ...] = ("ghcr.io/aquasecurity/trivy-java-db:1",
+                                                   "mirror.gcr.io/aquasec/trivy-java-db:1")
     kev_url: str = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
     auto_stop_exploited: bool = False  # arrêter les conteneurs touchés par une CVE activement exploitée
     auto_stop_exclude: tuple[str, ...] = ("vanguarea-bot",)
@@ -153,6 +158,9 @@ def load_config() -> Config:
         cve_scan_host=_bool("CVE_SCAN_HOST", True),
         cve_scan_images=_bool("CVE_SCAN_IMAGES", True),
         cve_timeout=_int("CVE_TIMEOUT", 3600),
+        trivy_db_repositories=tuple(_list("TRIVY_DB_REPOSITORIES", ",".join(Config.trivy_db_repositories))),
+        trivy_java_db_repositories=tuple(_list("TRIVY_JAVA_DB_REPOSITORIES",
+                                               ",".join(Config.trivy_java_db_repositories))),
         kev_url=_env("KEV_URL", Config.kev_url),
         auto_stop_exploited=_bool("AUTO_STOP_EXPLOITED", False),
         auto_stop_exclude=tuple(_list("AUTO_STOP_EXCLUDE", "vanguarea-bot")),
