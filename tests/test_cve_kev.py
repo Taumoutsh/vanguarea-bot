@@ -109,3 +109,39 @@ def test_registry_parse_ref_and_newer_versions():
     assert registry.newer_versions("latest", tags) == (None, None)
     assert registry.with_tag("ghcr.io/org/app:v1.2", "v1.3") == "ghcr.io/org/app:v1.3"
     assert registry.with_tag("localhost:5000/app", "2") == "localhost:5000/app:2"
+
+
+def test_trivy_db_fallback_and_single_error(tmp_path, monkeypatch):
+    from vanguarea_bot.utils import CmdResult
+
+    google_403 = ("FATAL run error: init error: DB error: failed to download artifact from mirror.gcr.io/aquasec/"
+                  "trivy-db:2: GET https://mirror.gcr.io/v2/: unexpected status code 403 Forbidden: <p>Your client "
+                  "does not have permission to get URL <code>/v2/</code> from this server.")
+    calls = []
+
+    def fake_run(args, timeout=0, **kw):
+        calls.append(args)
+        if "--download-db-only" in args or "--download-java-db-only" in args:
+            repo = args[-1]
+            return CmdResult(0, "", "") if repo.startswith("ghcr.io") else CmdResult(1, "", google_403)
+        return CmdResult(0, '{"Results": []}', "")
+
+    monkeypatch.setattr(cve, "run_cmd", fake_run)
+    monkeypatch.setattr(cve.docker_check, "running_images", lambda cfg: ["app:latest"])
+    cfg = cfg_for(tmp_path, trivy_db_repositories=("mirror.gcr.io/aquasec/trivy-db:2", "ghcr.io/aquasecurity/trivy-db:2"))
+    results = cve.scan_all(cfg)
+    assert [r.error for r in results] == [None, None]  # bascule sur ghcr.io après le refus de mirror.gcr.io
+    scans = [c for c in calls if "--format" in c]
+    assert all("--skip-db-update" in c for c in scans)
+
+    # Aucun dépôt joignable et pas de base en cache : une seule erreur lisible, aucun scan lancé.
+    monkeypatch.setattr(cve, "run_cmd", lambda args, timeout=0, **kw: CmdResult(1, "", google_403))
+    results = cve.scan_all(cfg_for(tmp_path, trivy_cache_dir=str(tmp_path / "vide")))
+    assert len(results) == 1 and results[0].target == "Trivy"
+    assert "accès refusé (403)" in results[0].error and "<" not in results[0].error
+
+
+def test_identical_scan_errors_shown_once():
+    results = [cve.TargetResult(f"img{i}:latest", error="accès refusé (403)") for i in range(17)]
+    text = cve.format_results(results, "Scan des CVE")
+    assert text.count("accès refusé (403)") == 1 and "17 cibles" in text

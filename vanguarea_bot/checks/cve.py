@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import time
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 from ..config import Config
 from ..state import State
@@ -72,15 +74,64 @@ def parse_trivy_json(raw: str) -> list[Vuln]:
 ALL_SEVERITIES = "UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL"
 
 
-def _scan_args(cfg: Config) -> list[str]:
+def _scan_args(cfg: Config, java_db_ready: bool = False) -> list[str]:
+    # La base est téléchargée une fois avant les scans (prepare_db) : chaque scan l'utilise sans la retélécharger.
     args = ["--quiet", "--cache-dir", cfg.trivy_cache_dir, "--format", "json", "--scanners", "vuln",
-            "--severity", ALL_SEVERITIES, "--timeout", f"{cfg.cve_timeout}s"]
+            "--severity", ALL_SEVERITIES, "--timeout", f"{cfg.cve_timeout}s", "--skip-db-update"]
+    if java_db_ready:
+        args.append("--skip-java-db-update")
     if cfg.cve_ignore_unfixed:
         args.append("--ignore-unfixed")
     return args
 
 
-def scan_host(cfg: Config) -> TargetResult:
+def clean_error(stderr: str) -> str:
+    """Message d'erreur Trivy lisible : sans HTML, sans la chaîne « failed to … » répétée."""
+    text = re.sub(r"<[^>]+>", " ", stderr)
+    text = re.sub(r"\s+", " ", text).strip()
+    if "run error:" in text:
+        text = text.split("run error:", 1)[1].strip()
+    # Garde la cause la plus précise : la fin de la chaîne d'erreurs.
+    parts = [p.strip(" *") for p in re.split(r": (?=[A-Za-z*])", text) if p.strip(" *")]
+    tail = ": ".join(parts[-2:]) if len(parts) > 1 else text
+    if re.search(r"\b403\b|DENIED|does not have permission", tail):
+        return "accès refusé (403)"
+    if re.search(r"\b429\b|TOOMANYREQUESTS|rate limit", tail, re.IGNORECASE):
+        return "trop de requêtes (429), réessayez plus tard"
+    return (tail or "erreur inconnue")[:200]
+
+
+def _download(cfg: Config, flag: str, repo_flag: str, repositories: tuple[str, ...]) -> str | None:
+    """Télécharge une base en essayant chaque dépôt à tour de rôle. Retourne None ou la dernière erreur."""
+    error = "aucun dépôt configuré"
+    for repo in repositories:
+        res = run_cmd([cfg.trivy_bin, "image", flag, "--quiet", "--cache-dir", cfg.trivy_cache_dir,
+                       repo_flag, repo], timeout=900)
+        if res.ok:
+            return None
+        error = f"{repo.split('/')[0]} : {clean_error(res.stderr)}"
+        log.warning("Base Trivy indisponible depuis %s : %s", repo, error)
+    return error
+
+
+def db_exists(cfg: Config) -> bool:
+    return (Path(cfg.trivy_cache_dir) / "db" / "trivy.db").exists()
+
+
+def prepare_db(cfg: Config) -> tuple[str | None, bool]:
+    """Met à jour la base de vulnérabilités (et la base Java) avant les scans.
+
+    Retourne (erreur bloquante ou None, base Java prête). Si le téléchargement échoue mais qu'une base
+    existe déjà, les scans continuent avec celle-ci.
+    """
+    error = _download(cfg, "--download-db-only", "--db-repository", cfg.trivy_db_repositories)
+    if error and not db_exists(cfg):
+        return f"base de vulnérabilités impossible à télécharger ({error})", False
+    java_error = _download(cfg, "--download-java-db-only", "--java-db-repository", cfg.trivy_java_db_repositories)
+    return None, java_error is None
+
+
+def scan_host(cfg: Config, java_db_ready: bool = False) -> TargetResult:
     skip: list[str] = []
     for d in SKIP_DIRS:
         skip += ["--skip-dirs", d]
@@ -88,12 +139,12 @@ def scan_host(cfg: Config) -> TargetResult:
             skip += ["--skip-dirs", str(cfg.host_path(d))]
     if not cfg.containerized:
         skip += ["--skip-dirs", cfg.trivy_cache_dir]
-    args = [cfg.trivy_bin, "rootfs", *_scan_args(cfg), *skip, str(cfg.host_root)]
+    args = [cfg.trivy_bin, "rootfs", *_scan_args(cfg, java_db_ready), *skip, str(cfg.host_root)]
     return _run(cfg, "hôte", args)
 
 
-def scan_image(cfg: Config, image: str) -> TargetResult:
-    args = [cfg.trivy_bin, "image", *_scan_args(cfg), image]
+def scan_image(cfg: Config, image: str, java_db_ready: bool = False) -> TargetResult:
+    args = [cfg.trivy_bin, "image", *_scan_args(cfg, java_db_ready), image]
     return _run(cfg, image, args)
 
 
@@ -101,8 +152,7 @@ def _run(cfg: Config, target: str, args: list[str]) -> TargetResult:
     log.info("Scan Trivy : %s", target)
     res = run_cmd(args, timeout=cfg.cve_timeout + 60)
     if not res.ok:
-        err = (res.stderr.strip().splitlines() or ["erreur inconnue"])[-1]
-        return TargetResult(target, error=err[:300])
+        return TargetResult(target, error=clean_error(res.stderr))
     try:
         return TargetResult(target, parse_trivy_json(res.stdout))
     except json.JSONDecodeError as exc:
@@ -114,9 +164,12 @@ def trivy_available(cfg: Config) -> bool:
 
 
 def scan_all(cfg: Config) -> list[TargetResult]:
+    error, java_db_ready = prepare_db(cfg)
+    if error:
+        return [TargetResult("Trivy", error=error)]  # une seule erreur au lieu d'une par cible
     results: list[TargetResult] = []
     if cfg.cve_scan_host:
-        results.append(scan_host(cfg))
+        results.append(scan_host(cfg, java_db_ready))
     if cfg.cve_scan_images:
         try:
             images = docker_check.running_images(cfg)
@@ -124,7 +177,7 @@ def scan_all(cfg: Config) -> list[TargetResult]:
             results.append(TargetResult("docker", error=str(exc)))
             images = []
         for image in images:
-            results.append(scan_image(cfg, image))
+            results.append(scan_image(cfg, image, java_db_ready))
     return results
 
 
@@ -198,11 +251,17 @@ def last_results(state: State) -> list[TargetResult]:
 def format_results(results: list[TargetResult], title: str, max_per_target: int = 15) -> str:
     total = sum(len(r.vulns) for r in results)
     lines = [f"🛡 <b>{esc(title)}</b> — {total} vulnérabilité(s)"]
+    errors: dict[str, list[str]] = defaultdict(list)
     for r in results:
-        lines.append("")
         if r.error:
-            lines.append(f"❌ <b>{esc(r.target)}</b> : scan impossible\n<code>{esc(r.error)}</code>")
+            errors[r.error].append(r.target)
+    for error, targets in errors.items():  # une même erreur n'est affichée qu'une fois
+        names = ", ".join(targets) if len(targets) <= 3 else f"{len(targets)} cibles"
+        lines += ["", f"❌ <b>{esc(names)}</b> : scan impossible — {esc(error)}"]
+    for r in results:
+        if r.error:
             continue
+        lines.append("")
         if not r.vulns:
             lines.append(f"✅ <b>{esc(r.target)}</b> : rien à signaler")
             continue
