@@ -1,5 +1,5 @@
 {
   "name": "corriger-cve",
-  "version": "1.0.0",
-  "description": "Corrige dans les dépôts les CVE signalées par le bot Vanguarea (/fix) : mise à jour, build, tests, nouveau scan Trivy, une pull request par dépôt."
+  "version": "1.1.0",
+  "description": "Corrige dans les dépôts les CVE signalées par le bot Vanguarea (/fix) : mise à jour, build, tests, nouveau scan Trivy, une pull request par dépôt. Met de côté, en le justifiant, une correction risquée pour les données ou l'application."
 }
