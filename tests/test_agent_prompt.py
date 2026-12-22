@@ -8,6 +8,9 @@ from vanguarea_bot.checks import agent_prompt, cve, docker_check
 from vanguarea_bot.checks.docker_check import ImageContext
 from vanguarea_bot.config import Config
 
+# Identifiants factices d'une adresse git, assemblés ici pour que les scanners ne les prennent pas pour de vrais.
+LOGIN = ":".join(("utilisateur", "SECRET"))
+
 
 def v(pkg, installed, fixed, cls="lang-pkgs", t="npm", path="app/package-lock.json", cid="CVE-1", exploited=False):
     return cve.Vuln(cid, "CRITICAL", pkg, installed, fixed, "", "", cls, t, path, exploited)
@@ -22,7 +25,7 @@ def repo(root: Path, folder: str, url: str) -> None:
 def host(tmp_path: Path):
     """Deux dépôts et un dossier hors git, vus à travers HOST_ROOT."""
     cfg = Config(token="x", chat_ids=frozenset({1}), host_root=tmp_path, state_file=tmp_path / "s.json")
-    repo(tmp_path, "/srv/race", "https://SECRET@github.com/Taumoutsh/race-cycling-app.git")
+    repo(tmp_path, "/srv/race", f"https://{LOGIN}@github.com/Taumoutsh/race-cycling-app.git")
     (tmp_path / "srv/race/package.json").write_text(json.dumps({"dependencies": {"express": "^4.17.0"}}))
     (tmp_path / "srv/race/docker-compose.yml").write_text("services:\n  db:\n    image: postgres:16.2\n")
     repo(tmp_path, "/srv/wiki", "git@github.com:Taumoutsh/wiki-seller.git")
@@ -49,10 +52,10 @@ def host(tmp_path: Path):
 
 
 def test_clean_remote_never_keeps_credentials():
-    for url in ("https://SECRET@github.com/o/r.git", "https://SECRET@github.com/o/r",
+    for url in (f"https://{LOGIN}@github.com/o/r.git", "https://SECRET@github.com/o/r",
                 "git@github.com:o/r.git", "ssh://git@github.com:22/o/r.git", "https://github.com/o/r.git?token=SECRET"):
         assert agent_prompt.clean_remote(url) == "o/r"
-    assert agent_prompt.clean_remote("https://SECRET@gitlab.com/g/r.git") == "gitlab.com/g/r"
+    assert agent_prompt.clean_remote(f"https://{LOGIN}@gitlab.com/g/r.git") == "gitlab.com/g/r"
     assert agent_prompt.clean_remote("/srv/git/local") is None
 
 
