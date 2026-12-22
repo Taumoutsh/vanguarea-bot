@@ -136,12 +136,17 @@ class ImageContext:
     config_files: str | None = None  # fichiers docker-compose (séparés par des virgules)
 
 
-def image_contexts(cfg: Config) -> dict[str, list[ImageContext]]:
+def image_contexts(cfg: Config, include_stopped: bool = False) -> dict[str, list[ImageContext]]:
+    """Conteneurs par image. ``include_stopped`` : aussi les conteneurs arrêtés (listés après les actifs)."""
     client = _client(cfg)
     try:
         out: dict[str, list[ImageContext]] = {}
-        for c in client.containers.list():
-            image = c.image
+        containers = client.containers.list(all=include_stopped)
+        for c in sorted(containers, key=lambda c: c.status != "running"):
+            try:
+                image = c.image
+            except DockerException:  # image supprimée depuis
+                continue
             ref = image.tags[0] if image.tags else image.id
             labels = c.labels or {}
             out.setdefault(ref, []).append(ImageContext(

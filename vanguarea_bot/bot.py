@@ -14,8 +14,8 @@ from telegram.constants import ParseMode
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, Defaults, filters
 
 from . import __version__
-from .checks import (cleanup, cve, docker_check, exploit_guard, integrity, kev, network, packages, registry, remedy,
-                     ssh, system, web)
+from .checks import (agent_prompt, cleanup, cve, docker_check, exploit_guard, integrity, kev, network, packages,
+                     registry, remedy, ssh, system, web)
 from .config import Config, load_config
 from .state import WARNING, Alert, AlertManager, State
 from .utils import chunk_message, copy_cmd, esc, human_bytes, human_duration
@@ -31,7 +31,7 @@ COMMANDS = [
     ("updates", "Mises à jour disponibles"),
     ("cleanup", "Espace disque récupérable et commandes de nettoyage"),
     ("cve", "Lancer un scan des CVE (paquets + images)"),
-    ("fix", "Correctifs à appliquer pour les CVE (ex : /fix monprojet)"),
+    ("fix", "Prompt pour agent IA corrigeant les CVE (ex : /fix monprojet)"),
     ("report", "Rapport complet"),
     ("keys", "Clés SSH acceptées (connexions non notifiées)"),
     ("mute", "Couper les alertes (ex : /mute 60)"),
@@ -65,6 +65,11 @@ class Monitor:
     async def reply(self, update: Update, text: str) -> None:
         for part in chunk_message(text):
             await update.effective_message.reply_text(part)
+
+    async def reply_plain(self, update: Update, text: str) -> None:
+        """Texte brut, sans HTML : le message se copie tel quel d'un appui long."""
+        for part in chunk_message(text):
+            await update.effective_message.reply_text(part, parse_mode=None)
 
     async def dispatch(self, app: Application, group: str, alerts: list[Alert]) -> None:
         messages = self.alerts.process(group, alerts)
@@ -181,14 +186,23 @@ class Monitor:
         with self.state.lock:
             return dict(self.state.data.get("cve", {}).get("image_updates", {}))
 
-    async def fix_advice(self, results: list[cve.TargetResult], project: str | None = None) -> list[str]:
+    async def fix_advice(self, results: list[cve.TargetResult],
+                         project: str | None = None) -> tuple[list[str], list[str]]:
+        """(prompts pour agents IA, commandes pour ce qui n'est dans aucun dépôt git)."""
         try:
-            contexts = await asyncio.to_thread(docker_check.image_contexts, self.cfg)
+            contexts = await asyncio.to_thread(docker_check.image_contexts, self.cfg, True)
         except Exception:  # noqa: BLE001 - sans Docker, on donne quand même les correctifs de l'hôte
             log.exception("Contexte des images indisponible")
             contexts = {}
-        return await asyncio.to_thread(remedy.advise, self.cfg, results, contexts, project, self.image_updates(),
-                                       self.package_updates())
+        updates, pkgs = self.image_updates(), self.package_updates()
+        tasks, leftovers = await asyncio.to_thread(agent_prompt.build_tasks, self.cfg, results, contexts, updates, pkgs)
+        if project:
+            tasks = [t for t in tasks if project in t.names or project in (t.repo, t.repo.rsplit("/", 1)[-1])]
+        prompts = agent_prompt.prompts(self.cfg, tasks)
+        blocks = await asyncio.to_thread(remedy.advise, self.cfg, leftovers, contexts, project, updates, pkgs)
+        if prompts and len(blocks) == 1 and blocks[0].startswith("✅"):
+            blocks = []  # tout est couvert par les prompts
+        return prompts, blocks
 
     async def job_daily_report(self, context: ContextTypes.DEFAULT_TYPE) -> None:
         text = await self.build_report(update_baseline=True)
@@ -377,7 +391,10 @@ class Monitor:
             await self.reply(update, "Aucun scan disponible : lancez d'abord /cve.")
             return
         project = context.args[0] if context.args else None
-        for block in await self.fix_advice(results, project):
+        prompts, blocks = await self.fix_advice(results, project)
+        for prompt in prompts:
+            await self.reply_plain(update, prompt)
+        for block in blocks:
             await self.reply(update, block)
 
     async def cmd_report(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

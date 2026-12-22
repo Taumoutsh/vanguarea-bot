@@ -30,7 +30,7 @@ Les alertes « durables » (disque plein, conteneur arrêté…) sont répétée
 | `/updates` | Mises à jour disponibles (sécurité en premier) |
 | `/cleanup` | Espace disque récupérable et commandes de nettoyage |
 | `/cve` | Lance un scan complet des CVE maintenant |
-| `/fix [projet]` | Correctifs exacts à appliquer pour les CVE du dernier scan |
+| `/fix [projet]` | Prompt à copier pour un ou plusieurs agents IA qui corrigent les CVE dans les dépôts |
 | `/report` | Rapport complet |
 | `/keys` | Clés SSH acceptées (leurs connexions ne sont plus notifiées) ; bouton pour en retirer une |
 | `/mute 60` / `/unmute` | Couper les alertes pendant une maintenance |
@@ -95,7 +95,9 @@ Avec `AUTO_STOP_EXPLOITED=true`, le bot **arrête uniquement les conteneurs dont
 
 ## Corriger les CVE
 
-Le bot reste **en lecture seule** : il ne modifie jamais votre code ni vos conteneurs. Pour chaque faille, il vous envoie la marche à suivre :
+`/fix` envoie un **prompt à copier** (appui long sur le message) pour un ou plusieurs agents IA ayant accès à vos dépôts : pour chaque dépôt, les paquets à mettre à jour (version actuelle → corrigée, CVE) et la consigne de construire, tester, revérifier avec Trivy, puis d'ouvrir une pull request sans déployer. Le dépôt est lu dans le `.git` du dossier du projet compose (identifiants de l'URL retirés). Si tout ne tient pas dans un message, il y a un prompt par dépôt.
+
+Ce qui n'est dans aucun dépôt git (paquets du serveur, conteneurs isolés, nouvelle image publiée sous le même tag) garde des commandes à lancer. Le bot lui-même ne modifie jamais votre code :
 
 - **Serveur** : la commande `apt`/`dnf`/`apk` qui met à jour uniquement les paquets vulnérables, et un rappel de redémarrer si le noyau est concerné.
 - **Image construite par vos projets** (docker compose) : il retrouve le projet et son dossier grâce aux labels compose, puis indique :
