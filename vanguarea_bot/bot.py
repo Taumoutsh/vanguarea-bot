@@ -195,10 +195,10 @@ class Monitor:
             log.exception("Contexte des images indisponible")
             contexts = {}
         updates, pkgs = self.image_updates(), self.package_updates()
-        tasks, leftovers = await asyncio.to_thread(agent_prompt.build_tasks, self.cfg, results, contexts, updates, pkgs)
+        tasks, leftovers = await asyncio.to_thread(agent_prompt.build_tasks, self.cfg, results, contexts, updates)
         if project:
             tasks = [t for t in tasks if project in t.names or project in (t.repo, t.repo.rsplit("/", 1)[-1])]
-        prompts = agent_prompt.prompts(self.cfg, tasks)
+        prompts = agent_prompt.prompts(tasks)
         blocks = await asyncio.to_thread(remedy.advise, self.cfg, leftovers, contexts, project, updates, pkgs)
         if prompts and len(blocks) == 1 and blocks[0].startswith("✅"):
             blocks = []  # tout est couvert par les prompts

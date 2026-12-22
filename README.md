@@ -95,7 +95,11 @@ Avec `AUTO_STOP_EXPLOITED=true`, le bot **arrête uniquement les conteneurs dont
 
 ## Corriger les CVE
 
-`/fix` envoie un **prompt à copier** (appui long sur le message) pour un ou plusieurs agents IA ayant accès à vos dépôts : pour chaque dépôt, les paquets à mettre à jour (version actuelle → corrigée, CVE) et la consigne de construire, tester, revérifier avec Trivy, puis d'ouvrir une pull request sans déployer. Le dépôt est lu dans le `.git` du dossier du projet compose (identifiants de l'URL retirés). Si tout ne tient pas dans un message, il y a un prompt par dépôt.
+`/fix` envoie un **prompt à copier** (appui long sur le message) pour un ou plusieurs agents IA ayant accès à vos dépôts. Il est volontairement réduit aux données, quelques lignes par dépôt (`npm: express 4.20.0, qs 6.5.3 +4`), pour faire tenir tous les projets dans un message ; quand il y en a beaucoup, moins de paquets sont cités et l'agent complète avec Trivy. Les failles activement exploitées 🔥 sont toujours citées.
+
+Les consignes (comment corriger, tester, ouvrir la pull request) sont dans le skill Claude [`corriger-cve`](claude-plugin/corriger-cve), à installer une fois. Le prompt en rappelle l'essentiel pour un agent qui n'a pas le skill.
+
+Le dépôt est lu dans le `.git` du dossier du projet compose (identifiants de l'URL retirés).
 
 Ce qui n'est dans aucun dépôt git (paquets du serveur, conteneurs isolés, nouvelle image publiée sous le même tag) garde des commandes à lancer. Le bot lui-même ne modifie jamais votre code :
 
