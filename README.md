@@ -134,7 +134,7 @@ Rien n'est actif tant que ces étapes ne sont pas faites, bot démarré :
 3. Testez-la : `ssh -i secours secours@<serveur>`.
 4. `sudo vanguarea-2fa on`, puis connectez-vous depuis une **autre** session et répondez `oui`. Sans confirmation en 5 min, ou si la session est coupée, tout revient en arrière.
 
-`sudo vanguarea-2fa status`, `off` et `uninstall` affichent l'état, désactivent, ou retirent tout. **Bloqué dehors ?** Connectez-vous avec la clé de secours : la validation est désactivée et vous retrouvez votre accès habituel. Le bot le signale jusqu'à la réactivation. En dernier recours, la console web de l'hébergeur ne passe pas par SSH.
+`sudo vanguarea-2fa status`, `off` et `uninstall` affichent l'état, désactivent, ou retirent tout. `sudo vanguarea-2fa key` remplace la clé de secours (à tester ensuite, comme la première). **Bloqué dehors ?** Connectez-vous avec la clé de secours : la validation est désactivée et vous retrouvez votre accès habituel. Le bot le signale jusqu'à la réactivation. En dernier recours, la console web de l'hébergeur ne passe pas par SSH.
 
 Le script ajoute un bloc en tête de `/etc/pam.d/sshd` (phase `account`) ; il demande `UsePAM yes` et `LoginGraceTime` d'au moins 100 s (120 par défaut). Installé hors Docker, donnez-lui le socket : `setup /var/lib/vanguarea-bot/ssh-2fa.sock`. Après une mise à jour du bot, relancez `setup` pour mettre à jour le script de l'hôte.
 

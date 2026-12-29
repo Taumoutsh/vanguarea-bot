@@ -5,6 +5,7 @@
     sudo vanguarea-2fa on                        # active, après un essai réel
     sudo vanguarea-2fa off                       # désactive
     sudo vanguarea-2fa status
+    sudo vanguarea-2fa key                       # remplace la clé de secours
     sudo vanguarea-2fa uninstall                 # retire tout
 
 Le contrôle est placé dans la phase « account » de PAM : sshd l'appelle après une clé ou un mot de
@@ -199,10 +200,10 @@ def used_elsewhere(blob: str) -> str | None:
 
 
 # ------------------------------------------------------------------ commandes
-def cmd_setup(args: list[str]) -> None:
+def cmd_setup(args: list[str], new_key: bool = False) -> None:
     default = Path(__file__).resolve().parent.parent / "data" / "ssh-2fa.sock"
     sock_path = str(Path(args[0]).resolve()) if args else str(default)
-    if not args and CONFIG.exists() and Path(__file__).resolve() == TOOL:
+    if not args and CONFIG.exists() and (new_key or Path(__file__).resolve() == TOOL):
         sock_path = load_config()["socket"]
     warnings = check_sshd()
     check_bot(sock_path)
@@ -214,7 +215,8 @@ def cmd_setup(args: list[str]) -> None:
             raise Problem(f"Un utilisateur « {RESCUE_USER} » existe déjà : je n'y touche pas.")
     except KeyError:
         home = None
-    if home is None or not (home / ".ssh" / "authorized_keys").exists():
+    ask_key = new_key or home is None or not (home / ".ssh" / "authorized_keys").exists()
+    if ask_key:
         print("Clé PUBLIQUE de secours (une nouvelle clé, à garder hors du téléphone et du PC habituels) :")
         line = input("> ").strip()
         match = PUBLIC_KEY.fullmatch(line)
@@ -234,7 +236,7 @@ def cmd_setup(args: list[str]) -> None:
             home = Path(pwd.getpwnam(RESCUE_USER).pw_dir)
         ssh_dir = home / ".ssh"
         ssh_dir.mkdir(mode=0o755, exist_ok=True)
-        # Cette clé ne donne pas de terminal : elle ne sait que désactiver la validation.
+        # Écrase l'ancienne clé éventuelle. Celle-ci ne donne pas de terminal : elle ne sait que désactiver la validation.
         write_atomic(ssh_dir / "authorized_keys",
                      f'restrict,command="sudo -n {TOOL} secours" {match[1]} {match[2]} {RESCUE_USER}\n', 0o644)
 
@@ -246,16 +248,28 @@ def cmd_setup(args: list[str]) -> None:
         tmp.flush()
         run("visudo", "-cf", tmp.name)
     write_atomic(SUDOERS, rule, 0o440)
-    save_config(socket=sock_path)
+    # Une nouvelle clé doit être testée avant de pouvoir activer la validation.
+    save_config(socket=sock_path, **({"rescue_tested": False} if ask_key else {}))
 
     for warning in warnings:
         print(f"⚠️  {warning}")
     if load_config().get("rescue_tested"):
         print("✅ Mis à jour.")
         return
+    if pam_active():
+        print(f"✅ Clé remplacée, l'ancienne ne fonctionne plus. Gardez cette session ouverte.\n"
+              f"1. Testez la nouvelle : ssh {RESCUE_USER}@<serveur> (ce test désactive la validation)\n"
+              f"2. Puis réactivez : sudo vanguarea-2fa on")
+        return
     print(f"✅ Prêt, rien n'est encore activé.\n"
           f"1. Avec la clé de secours, connectez-vous une fois : ssh {RESCUE_USER}@<serveur>\n"
           f"2. Puis activez : sudo vanguarea-2fa on")
+
+
+def cmd_key(_args: list[str]) -> None:
+    if not CONFIG.exists():
+        raise Problem("Lancez d'abord : sudo python3 deploy/vanguarea_2fa.py setup")
+    cmd_setup([], new_key=True)
 
 
 def confirmed(prompt: str, seconds: float) -> bool:
@@ -350,7 +364,7 @@ def cmd_uninstall(_args: list[str]) -> None:
 
 
 COMMANDS = {"setup": cmd_setup, "on": cmd_on, "off": cmd_off, "secours": cmd_secours,
-            "status": cmd_status, "uninstall": cmd_uninstall}
+            "status": cmd_status, "key": cmd_key, "uninstall": cmd_uninstall}
 
 
 def main(argv: list[str]) -> int:
