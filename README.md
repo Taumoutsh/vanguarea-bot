@@ -33,6 +33,7 @@ Les alertes « durables » (disque plein, conteneur arrêté…) sont répétée
 | `/fix [projet]` | Prompt à copier pour un ou plusieurs agents IA qui corrigent les CVE dans les dépôts |
 | `/report` | Rapport complet |
 | `/keys` | Clés SSH acceptées (leurs connexions ne sont plus notifiées) ; bouton pour en retirer une |
+| `/access` | Validation des connexions SSH : état, autorisations et blocages en cours |
 | `/mute 60` / `/unmute` | Couper les alertes pendant une maintenance |
 
 ## Installation
@@ -58,7 +59,7 @@ Le conteneur a besoin d'un accès étendu à l'hôte pour le surveiller (voir `d
 - `pid: host` et `network_mode: host` : processus, connexions et trafic réels de l'hôte.
 - le socket Docker : état des conteneurs et scan des images.
 
-> ⚠️ L'accès au socket Docker équivaut à un accès root sur la machine. Ne donnez le token du bot à personne et limitez `TELEGRAM_CHAT_IDS` à vos propres comptes. Le bot est **en lecture seule** : il ne propose aucune commande qui modifie le serveur.
+> ⚠️ L'accès au socket Docker équivaut à un accès root sur la machine. Ne donnez le token du bot à personne et limitez `TELEGRAM_CHAT_IDS` à vos propres comptes. Le bot est **en lecture seule** : il ne propose aucune commande qui modifie le serveur. Avec la validation SSH, ces mêmes comptes décident aussi qui peut se connecter.
 
 Le premier scan CVE télécharge la base Trivy (~1 Go de cache dans `./data/trivy-cache`).
 
@@ -122,6 +123,23 @@ La version proposée est la plus petite version corrigée dans la même version 
 
 Le rapport quotidien résume les correctifs installables maintenant et ceux encore en attente.
 
+## Valider les connexions SSH depuis Telegram (facultatif)
+
+Après une clé ou un mot de passe corrects, le serveur attend votre accord dans Telegram : **Autoriser**, **Autoriser 8 h pour cette IP** ou **Refuser** (la même IP est alors refusée sans nouveau message pendant 10 min). Sans réponse après 60 s, ou si le bot ou Telegram est injoignable, la connexion est **refusée**. Une mauvaise clé ou un mauvais mot de passe n'envoie aucun message.
+
+Rien n'est actif tant que ces étapes ne sont pas faites, bot démarré :
+
+1. Créez une clé de secours à part, à conserver hors de vos appareils habituels : `ssh-keygen -t ed25519 -f secours`.
+2. `sudo python3 deploy/vanguarea_2fa.py setup` puis collez la clé **publique** (`secours.pub`). Le script crée l'utilisateur `secours`, sans mot de passe ni terminal : sa clé ne sait que désactiver la validation.
+3. Testez-la : `ssh -i secours secours@<serveur>`.
+4. `sudo vanguarea-2fa on`, puis connectez-vous depuis une **autre** session et répondez `oui`. Sans confirmation en 5 min, ou si la session est coupée, tout revient en arrière.
+
+`sudo vanguarea-2fa status`, `off` et `uninstall` affichent l'état, désactivent, ou retirent tout. **Bloqué dehors ?** Connectez-vous avec la clé de secours : la validation est désactivée et vous retrouvez votre accès habituel. Le bot le signale jusqu'à la réactivation. En dernier recours, la console web de l'hébergeur ne passe pas par SSH.
+
+Le script ajoute un bloc en tête de `/etc/pam.d/sshd` (phase `account`) ; il demande `UsePAM yes` et `LoginGraceTime` d'au moins 100 s (120 par défaut). Installé hors Docker, donnez-lui le socket : `setup /var/lib/vanguarea-bot/ssh-2fa.sock`. Après une mise à jour du bot, relancez `setup` pour mettre à jour le script de l'hôte.
+
+Limites : seules les **nouvelles connexions SSH** sont concernées (pas la console, ni un accès par Docker) ; l'autorisation de 8 h vaut pour toute personne ayant votre clé derrière la même IP, à éviter sur un réseau partagé ou mobile ; pendant un redémarrage du bot, une connexion patiente 20 s puis est refusée ; les connexions automatiques (CI, sauvegardes) sont bloquées.
+
 ## Libérer de l'espace disque
 
 `/cleanup` (également rappelé dans l'alerte « disque plein » et dans le rapport quotidien au-delà de 1 Go) liste ce qui peut être supprimé, avec la commande correspondante. Le bot ne supprime rien lui-même.
@@ -150,6 +168,7 @@ vanguarea_bot/
 ├── config.py         # variables d'environnement
 ├── state.py          # persistance, anti-spam des alertes
 ├── logtail.py        # lecture incrémentale des logs
+├── ssh_gate.py       # validation des connexions SSH (script de l'hôte : deploy/vanguarea_2fa.py)
 └── checks/
     ├── system.py     # OS, ressources, mises à jour
     ├── docker_check.py

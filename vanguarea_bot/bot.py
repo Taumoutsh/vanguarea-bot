@@ -17,6 +17,7 @@ from . import __version__
 from .checks import (agent_prompt, cleanup, cve, docker_check, exploit_guard, integrity, kev, network, packages,
                      registry, remedy, ssh, system, web)
 from .config import Config, load_config
+from .ssh_gate import PREFIX as GATE_PREFIX, SshGate
 from .state import WARNING, Alert, AlertManager, State
 from .utils import chunk_message, copy_cmd, esc, human_bytes, human_duration
 
@@ -34,6 +35,7 @@ COMMANDS = [
     ("fix", "Prompt pour agent IA corrigeant les CVE (ex : /fix monprojet)"),
     ("report", "Rapport complet"),
     ("keys", "Clés SSH acceptées (connexions non notifiées)"),
+    ("access", "Validation des connexions SSH : autorisations en cours"),
     ("mute", "Couper les alertes (ex : /mute 60)"),
     ("unmute", "Réactiver les alertes"),
     ("help", "Aide"),
@@ -45,6 +47,7 @@ class Monitor:
         self.cfg = cfg
         self.state = State(cfg.state_file)
         self.alerts = AlertManager(self.state, cfg.alert_cooldown)
+        self.gate = SshGate(cfg)
         self.cve_lock = asyncio.Lock()
         self._updates: tuple[list[str] | None, list[str]] = (None, [])
         self._updates_checked = 0.0
@@ -108,6 +111,7 @@ class Monitor:
         cfg, st = self.cfg, self.state
         app = context.application
         await self.run_check(app, "ssh", lambda: ssh.check(cfg, st))
+        await self.run_check(app, "ssh2fa", self.gate.check)
         await self.run_check(app, "network", lambda: network.check(cfg, st))
         await self.run_check(app, "web", lambda: web.check(cfg, st))
         await self.run_check(app, "integrity", lambda: integrity.check(cfg, st))
@@ -401,18 +405,29 @@ class Monitor:
         await self.reply(update, await self.build_report())
 
     async def cmd_keys(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        text, buttons = ssh.keys_message(self.state)
+        await self.reply_buttons(update, *ssh.keys_message(self.state))
+
+    async def cmd_access(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await self.reply_buttons(update, *self.gate.access_message())
+
+    async def reply_buttons(self, update: Update, text: str, buttons: list[tuple[str, str]]) -> None:
         markup = InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=data)] for label, data in buttons])
         await update.effective_message.reply_text(text, reply_markup=markup if buttons else None)
 
     async def on_button(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        """Boutons des notifications SSH : accepter une clé, ou la retirer depuis /keys."""
+        """Boutons SSH : valider une connexion, accepter une clé, ou la retirer depuis /keys."""
         query = update.callback_query
         if query.message is None or query.message.chat.id not in self.cfg.chat_ids:
             await query.answer("Non autorisé")
             return
         data = query.data or ""
-        if data.startswith(ssh.ACCEPT_PREFIX):
+        if data.startswith(GATE_PREFIX):
+            await query.answer(self.gate.on_button(data))
+            if data.startswith(GATE_PREFIX + "r:"):
+                text, buttons = self.gate.access_message()
+                markup = InlineKeyboardMarkup([[InlineKeyboardButton(l, callback_data=d)] for l, d in buttons])
+                await query.edit_message_text(text, reply_markup=markup if buttons else None)
+        elif data.startswith(ssh.ACCEPT_PREFIX):
             label = ssh.accept_key(self.state, data.removeprefix(ssh.ACCEPT_PREFIX))
             await query.answer(f"Clé acceptée : {label}")
             await query.edit_message_reply_markup(None)
@@ -435,6 +450,13 @@ class Monitor:
 
     # ------------------------------------------------------------- démarrage
     async def on_startup(self, app: Application) -> None:
+        try:
+            await self.gate.start(app.bot, self.state)
+        except OSError:  # la surveillance continue, mais les connexions SSH à valider seront refusées
+            log.exception("Validation SSH indisponible")
+            if self.gate.pam_active():
+                await self.broadcast(app, "🚨 <b>Validation SSH indisponible</b> : les nouvelles connexions sont "
+                                          "refusées (seul l'accès de secours fonctionne).")
         await app.bot.set_my_commands([BotCommand(n, d) for n, d in COMMANDS])
         trivy = "✅" if cve.trivy_available(self.cfg) else "❌ (scan CVE désactivé)"
         stop = "activé" if self.cfg.auto_stop_exploited else "désactivé (AUTO_STOP_EXPLOITED)"
@@ -443,12 +465,16 @@ class Monitor:
                                   f"Scan CVE toutes les {self.cfg.cve_scan_interval:g} h, "
                                   f"arrêt auto des failles exploitées : {stop}\n/help pour les commandes.")
 
+    async def on_stop(self, app: Application) -> None:
+        await self.gate.stop()
+
     def build_app(self) -> Application:
         cfg = self.cfg
         tz = ZoneInfo(cfg.timezone)
         defaults = Defaults(parse_mode=ParseMode.HTML, tzinfo=tz,
                             link_preview_options=LinkPreviewOptions(is_disabled=True))
-        app = Application.builder().token(cfg.token).defaults(defaults).post_init(self.on_startup).build()
+        app = Application.builder().token(cfg.token).defaults(defaults).post_init(self.on_startup).post_stop(
+            self.on_stop).build()
 
         allowed = filters.Chat(chat_id=list(cfg.chat_ids))
         handlers = {
@@ -457,11 +483,13 @@ class Monitor:
             "ports": self.cmd_ports, "updates": self.cmd_updates, "cve": self.cmd_cve, "fix": self.cmd_fix,
             "cleanup": self.cmd_cleanup,
             "report": self.cmd_report, "mute": self.cmd_mute, "unmute": self.cmd_unmute, "keys": self.cmd_keys,
+            "access": self.cmd_access,
         }
         for name, callback in handlers.items():
             app.add_handler(CommandHandler(name, callback, filters=allowed, block=False))
         app.add_handler(CommandHandler(["start", "help"], self.cmd_unauthorized, filters=~allowed))
-        app.add_handler(CallbackQueryHandler(self.on_button, pattern=f"^({ssh.ACCEPT_PREFIX}|{ssh.REMOVE_PREFIX})"))
+        app.add_handler(CallbackQueryHandler(
+            self.on_button, pattern=f"^({ssh.ACCEPT_PREFIX}|{ssh.REMOVE_PREFIX}|{GATE_PREFIX})"))
 
         jq = app.job_queue
         jq.run_repeating(self.job_system, interval=cfg.check_interval, first=15, name="system")
