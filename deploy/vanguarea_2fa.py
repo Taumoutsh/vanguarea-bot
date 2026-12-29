@@ -183,6 +183,15 @@ def check_bot(sock_path: str) -> None:
     raise Problem("Réponse inattendue du bot.")
 
 
+def rescue_key_line(kind: str, blob: str) -> str:
+    """La clé de secours ne sait que désactiver la validation : commande imposée, aucune redirection.
+
+    « pty » est nécessaire aux applications mobiles, qui coupent la connexion si le terminal est refusé ;
+    il n'y affiche que le résultat de la commande imposée.
+    """
+    return f'restrict,pty,command="sudo -n {TOOL} secours" {kind} {blob} {RESCUE_USER}\n'
+
+
 def used_elsewhere(blob: str) -> str | None:
     """Fichier authorized_keys d'un autre utilisateur contenant déjà cette clé."""
     for entry in pwd.getpwall():
@@ -233,10 +242,9 @@ def cmd_setup(args: list[str]) -> None:
             run("useradd", "--create-home", "--shell", "/bin/sh", "--password", "*", RESCUE_USER)
             home = Path(pwd.getpwnam(RESCUE_USER).pw_dir)
         ssh_dir = home / ".ssh"
-        ssh_dir.mkdir(mode=0o755, exist_ok=True)
-        # Cette clé ne donne pas de terminal : elle ne sait que désactiver la validation.
-        write_atomic(ssh_dir / "authorized_keys",
-                     f'restrict,command="sudo -n {TOOL} secours" {match[1]} {match[2]} {RESCUE_USER}\n', 0o644)
+        ssh_dir.mkdir(exist_ok=True)
+        ssh_dir.chmod(0o755)  # quel que soit l'umask : sshd lit la clé avec les droits de l'utilisateur
+        write_atomic(ssh_dir / "authorized_keys", rescue_key_line(match[1], match[2]), 0o644)
 
     if Path(__file__).resolve() != TOOL:
         write_atomic(TOOL, Path(__file__).read_text(), 0o755)

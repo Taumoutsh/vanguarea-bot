@@ -130,7 +130,7 @@ Après une clé ou un mot de passe corrects, le serveur attend votre accord dans
 Rien n'est actif tant que ces étapes ne sont pas faites, bot démarré :
 
 1. Créez une clé de secours à part, à conserver hors de vos appareils habituels : `ssh-keygen -t ed25519 -f secours`.
-2. `sudo python3 deploy/vanguarea_2fa.py setup` puis collez la clé **publique** (`secours.pub`). Le script crée l'utilisateur `secours`, sans mot de passe ni terminal : sa clé ne sait que désactiver la validation.
+2. `sudo python3 deploy/vanguarea_2fa.py setup` puis collez la clé **publique** (`secours.pub`). Le script crée l'utilisateur `secours`, sans mot de passe : sa clé ne sait que désactiver la validation, puis la connexion se ferme.
 3. Testez-la : `ssh -i secours secours@<serveur>`.
 4. `sudo vanguarea-2fa on`, puis connectez-vous depuis une **autre** session et répondez `oui`. Sans confirmation en 5 min, ou si la session est coupée, tout revient en arrière.
 

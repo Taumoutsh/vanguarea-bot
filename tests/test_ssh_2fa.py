@@ -179,6 +179,12 @@ def test_pam_block_is_first_idempotent_and_removable():
     assert tool.pam_without_block(once) == PAM and tool.pam_without_block(PAM) == PAM
 
 
+def test_rescue_key_only_runs_the_rescue_command():
+    options, kind, blob, comment = tool.rescue_key_line("ssh-ed25519", "AAAA").rsplit(" ", 3)
+    assert options == 'restrict,pty,command="sudo -n /usr/local/sbin/vanguarea-2fa secours"'
+    assert (kind, blob, comment) == ("ssh-ed25519", "AAAA", "secours\n")
+
+
 def test_bot_reports_missing_protection(tmp_path):
     gate = make_gate(tmp_path, FakeBot())
     pam, conf = tmp_path / "host/etc/pam.d/sshd", tmp_path / "host/etc/vanguarea-2fa.json"
